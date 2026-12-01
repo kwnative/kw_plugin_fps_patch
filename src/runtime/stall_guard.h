@@ -10,15 +10,26 @@
 #define SG_TIMEBASE 900u
 #define SG_MIN_FPS 30u
 #define SG_EPOCHS 256u
-#define SG_RECOVER_MS 5000u
+#define SG_RECOVER_MS 2000u
 #define SG_TRIAL_MS 2000u
+#define SG_WINDOW_MS 2000u
+#define SG_WINDOW_MIN_CYCLES 30u
 #define SG_RETRY_MAX_MS 60000u
 struct sg_policy {
     uint32_t active, pending, previous, overloads, changes;
     uint32_t requested, stable_ms, retry_ms, trial_base, trial_ms, trial_bad;
     uint32_t recoveries, failures;
     unsigned initialized;
+    uint32_t window_ms, window_samples;
+    uint64_t window_budget, window_bad_budget;
+    uint32_t last_window_ms, last_window_samples, last_window_overloads, last_window_sustained;
+    uint64_t last_window_budget, last_window_bad_budget;
 };
+static inline void sg_clear_window(struct sg_policy *p)
+{
+    p->window_ms = p->window_samples = p->overloads = 0;
+    p->window_budget = p->window_bad_budget = 0;
+}
 static inline void sg_reset(struct sg_policy *p, uint32_t requested)
 {
     memset(p, 0, sizeof(*p));
@@ -30,6 +41,7 @@ static inline void sg_gap(struct sg_policy *p)
     p->pending = p->overloads = p->stable_ms = 0;
     /* A pause is not evidence for accepting or failing an upward trial. */
     p->trial_ms = p->trial_bad = 0;
+    sg_clear_window(p);
 }
 /* Commit only after the production phase-1 hook has changed the frame clock. */
 static inline void sg_commit(struct sg_policy *p)
@@ -39,6 +51,7 @@ static inline void sg_commit(struct sg_policy *p)
         return;
     p->active = rate;
     p->pending = p->overloads = p->stable_ms = 0;
+    sg_clear_window(p);
     if (rate > old) {
         ++p->recoveries;
         p->trial_base = old;
@@ -70,35 +83,45 @@ static inline void sg_cycle(struct sg_policy *p, uint32_t now, uint32_t budget)
     if (p->pending)
         return;
     unsigned overloaded = (uint64_t)elapsed * 100u > (uint64_t)budget * 115u + 200u;
+    p->window_ms += elapsed;
+    ++p->window_samples;
+    p->window_budget += budget;
+    if (overloaded) {
+        ++p->overloads;
+        p->window_bad_budget += budget;
+    }
+    if (p->trial_base) p->trial_ms += elapsed;
+    if (p->window_ms < (p->trial_base ? SG_TRIAL_MS : SG_WINDOW_MS) || p->window_samples < SG_WINDOW_MIN_CYCLES) return;
+    /* Weight by expected cycle time, not observed delay: one long hitch must
+     * not outweigh a window of healthy cycles. Three bad cycles alone cannot
+     * lower the rate unless they also represent half of the expected time. */
+    unsigned sustained = p->overloads >= 3u && p->window_bad_budget >= (p->window_budget + 1u) / 2u;
+    uint32_t window_ms = p->window_ms;
+    p->last_window_ms = window_ms;
+    p->last_window_samples = p->window_samples;
+    p->last_window_overloads = p->overloads;
+    p->last_window_sustained = sustained;
+    p->last_window_budget = p->window_budget;
+    p->last_window_bad_budget = p->window_bad_budget;
+    sg_clear_window(p);
     if (p->trial_base) {
-        p->trial_ms += elapsed;
-        if (overloaded)
-            ++p->trial_bad;
-        /* Two bad cycles in a trial trigger rollback, even if not consecutive. */
-        if (p->trial_bad >= 2u) {
+        if (sustained) {
             p->pending = p->trial_base;
-            return;
-        }
-        if (p->trial_ms >= SG_TRIAL_MS) {
+        } else {
             p->trial_base = p->trial_ms = p->trial_bad = 0;
             p->retry_ms = SG_RECOVER_MS;
             p->stable_ms = 0;
         }
         return;
     }
-    if (overloaded) {
-        ++p->overloads;
-        p->stable_ms = 0;
-    } else {
-        p->overloads = 0;
-        p->stable_ms += elapsed;
-    }
-    if (p->overloads >= 3u && p->active > SG_MIN_FPS) {
+    if (sustained && p->active > SG_MIN_FPS) {
         p->pending = p->active - 15u;
-        p->overloads = 0;
+        p->stable_ms = 0;
         return;
     }
-    if (!overloaded && p->active < p->requested && p->stable_ms >= p->retry_ms) {
+    if (sustained) p->stable_ms = 0;
+    else if (p->active < p->requested) p->stable_ms += window_ms;
+    if (!sustained && p->active < p->requested && p->stable_ms >= p->retry_ms) {
         p->pending = p->active + 15u;
         p->stable_ms = 0;
     }

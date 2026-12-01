@@ -76,7 +76,7 @@ static BOOL CALLBACK initialize_runtime_files_once(PINIT_ONCE init_once, PVOID p
     }
 
     if (!runtime->config.valid) {
-        log_line("ERROR: target_fps must be 45, 60, 75, or 90");
+        log_line("ERROR: invalid renderer or target_fps configuration");
         runtime->disabled = TRUE;
     } else if (!runtime->config.enabled) {
         log_line("Patch disabled by configuration");

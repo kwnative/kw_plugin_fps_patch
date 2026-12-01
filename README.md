@@ -79,6 +79,15 @@ Check `enabled` in the manifest and restart the game after changing settings.
 Use `make install DESTDIR=/absolute/path/to/payload` to stage this component.
 `DESTDIR` and `BUNDLE_DIR` select dedicated payload directories, never a live game directory.
 
+In `plugins/kw_fps_patch.ini`, `renderer=draw_only` selects the default
+renderer, which retains native simulation timing and adds visual draws.
+Set `renderer=legacy` to use the original FPS scheduler. `target_fps` accepts
+45–150 for `draw_only` (default 150), and 45, 60, 75 or 90 for `legacy`. Values above the
+selected renderer's maximum are clamped to that maximum. `stall_guard=1`
+protects simulation pacing. Changes take
+effect after a game restart. The draw-only mode refuses to install its hooks
+when a conflicting renderer already owns them.
+
 The current documented build host is Linux. Compiler overrides are retained for
 a future documented native Windows build; that workflow is not yet qualified.
 

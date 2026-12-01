@@ -16,6 +16,8 @@ typedef struct FpsConfig {
     BOOL diagnostics;
     /* Opt-in adaptive rate: stock30 floor, recovery up to target_fps. */
     BOOL stall_guard;
+    /* 1 uses draw-only rendering; 0 keeps the original scheduler. */
+    BOOL draw_only;
 } FpsConfig;
 
 void config_set_defaults(FpsConfig *config);

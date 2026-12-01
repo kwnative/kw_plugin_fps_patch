@@ -46,6 +46,36 @@ static BOOL g_camera_settings_captured;
 static u32 g_diag_start, g_diag_limiter_calls, g_diag_phases, g_diag_cycles;
 static u32 g_diag_phase_mask, g_diag_bad_phase;
 static BOOL g_diag_started;
+struct fps_cpu_sample {
+    uint64_t thread_100ns, process_100ns;
+    int64_t qpc;
+    BOOL valid;
+};
+static struct fps_cpu_sample g_diag_cpu_previous;
+
+/* Diagnostic-only wall and CPU counters. These are whole-thread/process totals,
+ * not exclusive render or GPU measurements. Preserve the native error value. */
+static struct fps_cpu_sample fps_cpu_sample(void)
+{
+    struct fps_cpu_sample s = {0};
+    FILETIME created, exited, kernel, user;
+    ULARGE_INTEGER k, u;
+    LARGE_INTEGER qpc;
+    DWORD error = GetLastError();
+    if (!QueryPerformanceCounter(&qpc) ||
+        !GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) goto done;
+    k.LowPart = kernel.dwLowDateTime; k.HighPart = kernel.dwHighDateTime;
+    u.LowPart = user.dwLowDateTime; u.HighPart = user.dwHighDateTime;
+    s.thread_100ns = k.QuadPart + u.QuadPart;
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) goto done;
+    k.LowPart = kernel.dwLowDateTime; k.HighPart = kernel.dwHighDateTime;
+    u.LowPart = user.dwLowDateTime; u.HighPart = user.dwHighDateTime;
+    s.process_100ns = k.QuadPart + u.QuadPart;
+    s.qpc = qpc.QuadPart; s.valid = TRUE;
+done:
+    SetLastError(error);
+    return s;
+}
 static struct sg_policy g_stall;
 static struct sg_clock g_frame_clock;
 static u32 g_guard_particle_fraction, g_guard_audio_fraction;
@@ -578,18 +608,23 @@ static void observe_limiter(void *engine_pointer, u32 interval)
     char line[768];
     if (g_config == NULL || !g_config->diagnostics || engine == NULL)
         return;
+    DWORD saved_error = GetLastError();
     now = timeGetTime();
     if (!g_diag_started) {
         g_diag_start = now;
         g_diag_started = TRUE;
+        g_diag_cpu_previous = fps_cpu_sample();
         g_diag_limiter_calls = g_diag_phases = g_diag_cycles = 0;
         g_diag_phase_mask = g_diag_bad_phase = 0;
+        SetLastError(saved_error);
         return;
     }
     ++g_diag_limiter_calls;
     elapsed = now - g_diag_start;
-    if (elapsed < 2000u)
+    if (elapsed < 2000u) {
+        SetLastError(saved_error);
         return;
+    }
     global_data = *(u8 **)game_address(g_game, g_game->timing.global_data_pointer);
     snprintf(
         line, sizeof(line),
@@ -606,9 +641,32 @@ static void observe_limiter(void *engine_pointer, u32 interval)
         (unsigned)g_game->module[g_game->pacing.display_limiter_branch], (unsigned)g_game->module[g_game->pacing.display_limiter_branch + 1u],
         load_u32(game_address(g_game, g_game->pacing.limiter_interval_block)));
     log_line(line);
+    {
+        struct fps_cpu_sample sample = fps_cpu_sample();
+        LARGE_INTEGER frequency;
+        BOOL valid = sample.valid && g_diag_cpu_previous.valid && sample.qpc >= g_diag_cpu_previous.qpc &&
+                     sample.thread_100ns >= g_diag_cpu_previous.thread_100ns &&
+                     sample.process_100ns >= g_diag_cpu_previous.process_100ns && QueryPerformanceFrequency(&frequency);
+        snprintf(line, sizeof(line), "CPU_WINDOW valid=%u wall_qpc=%llu qpc_hz=%llu thread_100ns=%llu process_100ns=%llu",
+                 (unsigned)valid, valid ? (unsigned long long)(sample.qpc - g_diag_cpu_previous.qpc) : 0ull,
+                 valid ? (unsigned long long)frequency.QuadPart : 0ull,
+                 valid ? (unsigned long long)(sample.thread_100ns - g_diag_cpu_previous.thread_100ns) : 0ull,
+                 valid ? (unsigned long long)(sample.process_100ns - g_diag_cpu_previous.process_100ns) : 0ull);
+        log_line(line);
+        g_diag_cpu_previous = sample;
+    }
+    if (g_config->stall_guard) {
+        snprintf(line, sizeof(line),
+                 "STALL_WINDOW elapsed_ms=%u cycles=%u expected_budget_ms=%llu slow_budget_ms=%llu slow_cycles=%u sustained=%u",
+                 g_stall.last_window_ms, g_stall.last_window_samples, (unsigned long long)g_stall.last_window_budget,
+                 (unsigned long long)g_stall.last_window_bad_budget, g_stall.last_window_overloads,
+                 g_stall.last_window_sustained);
+        log_line(line);
+    }
     g_diag_start = now;
     g_diag_limiter_calls = g_diag_phases = g_diag_cycles = 0;
     g_diag_phase_mask = g_diag_bad_phase = 0;
+    SetLastError(saved_error);
 }
 
 /*
