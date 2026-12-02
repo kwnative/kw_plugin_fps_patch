@@ -65,6 +65,79 @@ static BOOL relative_call(const struct scan_image *image, u32 instruction, u32 *
     *target = (u32)value; return TRUE;
 }
 
+static BOOL resolve_camera_encoded(const GameLayout *game, u32 encoded_base, struct fps_draw_camera_layout *out)
+{
+    struct scan_image image;
+    struct fps_draw_camera_layout result = {0};
+    if (!out || !scan_open(game, encoded_base, &image)) return FALSE;
+    u32 scroll_count = 0, zoom_count = 0, slot_count = 0;
+    for (u32 i = 0; i < image.count; ++i) {
+        const IMAGE_SECTION_HEADER *s = image.sections + i;
+        u32 at = s->VirtualAddress, size = s->Misc.VirtualSize;
+        if (!span(at, size, image.size) || !(s->Characteristics & IMAGE_SCN_MEM_READ)) continue;
+        if ((s->Characteristics & IMAGE_SCN_MEM_EXECUTE) && size >= 44u) {
+            for (u32 n = 0; n <= size - 44u; ++n) {
+                const u8 *p = image.base + at + n;
+                if (!memcmp(p, "\x55\x8b\xec\xa1", 4) &&
+                    !memcmp(p + 8, "\x83\xec\x64\x80\xb8\xcc\x00\x00\x00\x00\x53\x8b\xd9\x74\x0d", 15) &&
+                    !memcmp(p + 23, "\x80\x7b\x44\x00\x74\x07\x33\xc0\xe9", 9) &&
+                    !memcmp(p + 36, "\x80\xbb\xf1\x24\x00\x00\x00\x75", 8)) {
+                    result.scroll_target = at + n; ++scroll_count;
+                }
+                if (!memcmp(p, "\xf3\x0f\x5c\x55\xf4\x8b\x06\x8b\xce\xf3\x0f\x11\x53\x90", 14)) {
+                    result.zoom_site = at + n; ++zoom_count;
+                }
+            }
+        }
+    }
+    if (scroll_count != 1 || zoom_count != 1 ||
+        (game->camera_input.scroll_by_function && game->camera_input.scroll_by_function != result.scroll_target)) return FALSE;
+    u32 pitch_count = 0, rebuild_count = 0;
+    for (u32 n = 14; n < 0x300u && span(result.zoom_site, n + 12u, image.size); ++n) {
+        u32 at = result.zoom_site + n, target;
+        const u8 *p = image.base + at;
+        if (!memcmp(p, "\x8d\xbb\x54\xff\xff\xff\x8b\xcf\xe8", 9) && relative_call(&image, at + 8u, &target)) {
+            result.zoom_pitch = target; ++pitch_count;
+        }
+        if (!memcmp(p, "\x8b\xcf\xe8", 3) && !memcmp(p + 7, "\x80\x7d\xfe\x00", 4) &&
+            relative_call(&image, at + 2u, &target)) { result.camera_rebuild = target; ++rebuild_count; }
+    }
+    if (pitch_count != 1 || rebuild_count != 1 || encoded_base > UINT32_MAX - result.scroll_target ||
+        !section_has(&image, result.zoom_pitch, 17u, IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE) ||
+        memcmp(image.base + result.zoom_pitch, "\x55\x8b\xec\xa1", 4u) ||
+        memcmp(image.base + result.zoom_pitch + 8u, "\x83\xec\x0c\x85\xc0\x57\x8b\xf9", 8u) ||
+        (game->timing.global_data_pointer &&
+         (game->timing.global_data_pointer > UINT32_MAX - encoded_base ||
+          load_u32(image.base + result.zoom_pitch + 4u) != encoded_base + game->timing.global_data_pointer)) ||
+        !section_has(&image, result.camera_rebuild, 14u, IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE) ||
+        memcmp(image.base + result.camera_rebuild, "\x55\x8b\xec\x83\xec\x3c\x53\x8b\xd9\x6a\x01", 11u)) return FALSE;
+    u32 wanted = encoded_base + result.scroll_target;
+    for (u32 i = 0; i < image.count; ++i) {
+        const IMAGE_SECTION_HEADER *s = image.sections + i;
+        u32 at = s->VirtualAddress, size = s->Misc.VirtualSize;
+        if ((s->Characteristics & (IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE)) != IMAGE_SCN_MEM_READ ||
+            !span(at, size, image.size)) continue;
+        for (u32 n = 0; n + 4u <= size; n += 4u) {
+            if (load_u32(image.base + at + n) == wanted) { result.scroll_slot = at + n; ++slot_count; }
+        }
+    }
+    if (slot_count != 1) return FALSE;
+    *out = result;
+    return TRUE;
+}
+
+BOOL fps_draw_only_resolve_camera(const GameLayout *game, struct fps_draw_camera_layout *out)
+{
+    if (!game || (uintptr_t)game->module > UINT32_MAX) return FALSE;
+    return resolve_camera_encoded(game, (u32)(uintptr_t)game->module, out);
+}
+#ifdef KWFPS_LAYOUT_TESTING
+BOOL fps_draw_only_resolve_camera_encoded(const GameLayout *game, u32 encoded_base, struct fps_draw_camera_layout *out)
+{
+    return resolve_camera_encoded(game, encoded_base, out);
+}
+#endif
+
 BOOL fps_draw_only_resolve_tilt(const GameLayout *game, u32 *call_rva, u32 *target_rva)
 {
     struct scan_image image;

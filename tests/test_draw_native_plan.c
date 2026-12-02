@@ -13,11 +13,11 @@ BOOL fps_draw_only_resolve(const GameLayout *game, struct fps_draw_only_layout *
     return TRUE;
 }
 struct mock_patch { uintptr_t address; uint32_t size; unsigned char original[64], replacement[64]; int written; };
-struct mock_host { struct mock_patch patches[10]; unsigned count, writes, restores, fail_write; };
+struct mock_host { struct mock_patch patches[16]; unsigned count, writes, restores, fail_write; };
 static uint32_t KWF_CALL mock_reserve(void *owner, uintptr_t address, uint32_t size)
 {
     struct mock_host *mock = owner;
-    if (mock->count >= 10 || size > 64) return KWF_ERROR;
+    if (mock->count >= 16 || size > 64) return KWF_ERROR;
     struct mock_patch *patch = &mock->patches[mock->count++];
     patch->address = address; patch->size = size;
     memcpy(patch->original, (const void *)address, size);
@@ -114,6 +114,38 @@ int main(void)
         plan.edits[7].address != (uintptr_t)(image + 600) || plan.edits[8].address != (uintptr_t)(image + 256)) return 1;
     mock.fail_write = 9;
     if (fps_draw_native_plan_activate(&plan, &context) != KWF_CONFLICT || mock.restores != 8 || image[600] != 0xe8) return 1;
+    memset(&mock, 0, sizeof(mock));
+    struct fps_draw_camera_layout camera = {0};
+    camera.scroll_target = 1200; camera.scroll_slot = 1300; camera.zoom_site = 1400;
+    camera.zoom_pitch = 1600; camera.camera_rebuild = 1700;
+    memcpy(image + camera.scroll_target, "\x55\x8b\xec\xa1", 4);
+    memcpy(image + camera.zoom_pitch, "\x55\x8b\xec\xa1", 4);
+    memcpy(image + camera.camera_rebuild, "\x55\x8b\xec\x83\xec\x3c\x53\x8b\xd9\x6a\x01", 11);
+    uint32_t scroll_original = (uint32_t)(uintptr_t)(image + camera.scroll_target);
+    memcpy(image + camera.scroll_slot, &scroll_original, 4);
+    memcpy(image + camera.zoom_site, "\xf3\x0f\x5c\x55\xf4\x8b\x06\x8b\xce\xf3\x0f\x11\x53\x90", 14);
+    if (fps_draw_native_plan_prepare(&plan, &context, &game, &fixture_layout, &targets, original_slot) != KWF_OK ||
+        fps_draw_native_plan_add_tilt(&plan, &context, 600, destination) != KWF_OK ||
+        fps_draw_native_plan_add_camera(&plan, &context, &camera, destination, destination) != KWF_OK ||
+        plan.count != 11 || mock.count != 14 || plan.edits[10].address != (uintptr_t)(image + 256)) return 1;
+    mock.fail_write = 11;
+    if (fps_draw_native_plan_activate(&plan, &context) != KWF_CONFLICT || mock.restores != 10 ||
+        memcmp(image + camera.scroll_slot, &scroll_original, 4) || image[camera.zoom_site] != 0xf3) return 1;
+    for (unsigned fail = 1; fail <= plan.count; ++fail) {
+        mock.writes = mock.restores = 0; mock.fail_write = fail;
+        if (fps_draw_native_plan_activate(&plan, &context) != KWF_CONFLICT || mock.writes != fail ||
+            mock.restores != fail - 1u || memcmp(image + camera.scroll_slot, &scroll_original, 4) ||
+            image[camera.zoom_site] != 0xf3 || image[256] != 0xff) return 1;
+    }
+    mock.writes = mock.restores = mock.fail_write = 0;
+    image[camera.zoom_site] ^= 1u;
+    if (fps_draw_native_plan_activate(&plan, &context) != KWF_CONFLICT || mock.writes || mock.restores) return 1;
+    image[camera.zoom_site] ^= 1u;
+    if (fps_draw_native_plan_activate(&plan, &context) != KWF_OK || mock.writes != 11 || image[256] != 0xe9 ||
+        image[camera.zoom_site] != 0xe9) return 1;
+    for (unsigned i = plan.count; i; --i)
+        if (mock_restore(&mock, plan.edits[i - 1].address, plan.edits[i - 1].size) != KWF_OK) return 1;
+    if (memcmp(image + camera.scroll_slot, &scroll_original, 4) || image[camera.zoom_site] != 0xf3 || image[256] != 0xff) return 1;
     puts("PASS native hook plan: no prepare writes, activation, loader rollback and slot ownership");
     VirtualFree(image, 0, MEM_RELEASE);
     return 0;

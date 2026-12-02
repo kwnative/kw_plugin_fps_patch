@@ -7,10 +7,10 @@
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) return 2;
+    if (argc != 2 && argc != 3) return 2;
     char *end = NULL;
-    unsigned long long cache = strtoull(argv[2], &end, 0);
-    if (!end || *end || cache < 31u || cache > UINT32_MAX) return 2;
+    unsigned long long cache = argc == 3 ? strtoull(argv[2], &end, 0) : 0;
+    if (argc == 3 && (!end || *end || cache < 31u || cache > UINT32_MAX)) return 2;
     FILE *f = fopen(argv[1], "rb");
     if (!f || fseek(f, 0, SEEK_END)) return 2;
     long length = ftell(f);
@@ -37,6 +37,32 @@ int main(int argc, char **argv)
     }
     GameLayout game = {0};
     game.module = image; game.pe_size_of_image = size;
+    struct fps_draw_camera_layout camera;
+    if (!fps_draw_only_resolve_camera_encoded(&game, 0x400000u, &camera)) {
+        fputs("camera discovery failed\n", stderr); return 1;
+    }
+    struct fps_draw_camera_layout rejected_camera, sentinel_camera;
+    memset(&sentinel_camera, 0xa5, sizeof(sentinel_camera)); rejected_camera = sentinel_camera;
+    image[camera.zoom_site] ^= 1u;
+    if (fps_draw_only_resolve_camera_encoded(&game, 0x400000u, &rejected_camera) ||
+        memcmp(&rejected_camera, &sentinel_camera, sizeof(rejected_camera))) return 1;
+    image[camera.zoom_site] ^= 1u;
+    image[camera.scroll_slot] ^= 1u;
+    if (fps_draw_only_resolve_camera_encoded(&game, 0x400000u, &rejected_camera) ||
+        memcmp(&rejected_camera, &sentinel_camera, sizeof(rejected_camera))) return 1;
+    image[camera.scroll_slot] ^= 1u;
+    image[camera.zoom_pitch] ^= 1u;
+    if (fps_draw_only_resolve_camera_encoded(&game, 0x400000u, &rejected_camera) ||
+        memcmp(&rejected_camera, &sentinel_camera, sizeof(rejected_camera))) return 1;
+    image[camera.zoom_pitch] ^= 1u;
+    image[camera.camera_rebuild] ^= 1u;
+    if (fps_draw_only_resolve_camera_encoded(&game, 0x400000u, &rejected_camera) ||
+        memcmp(&rejected_camera, &sentinel_camera, sizeof(rejected_camera))) return 1;
+    image[camera.camera_rebuild] ^= 1u;
+    printf("PASS camera scroll=%08lx slot=%08lx zoom=%08lx pitch=%08lx rebuild=%08lx\n",
+           (unsigned long)camera.scroll_target, (unsigned long)camera.scroll_slot, (unsigned long)camera.zoom_site,
+           (unsigned long)camera.zoom_pitch, (unsigned long)camera.camera_rebuild);
+    if (argc == 2) { VirtualFree(image, 0, MEM_RELEASE); free(raw); return 0; }
     u32 tilt_call = UINT32_MAX, tilt_target = UINT32_MAX;
     if (!fps_draw_only_resolve_tilt(&game, &tilt_call, &tilt_target)) return 1;
     image[tilt_call] ^= 1u;

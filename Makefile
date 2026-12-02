@@ -47,6 +47,7 @@ DRAW_EXPERIMENT_SOURCES := \
     src/runtime/draw_native_bridge.c \
     src/runtime/draw_native_scheduler.c \
     src/runtime/draw_native_runtime.c \
+    src/runtime/draw_camera_bridge.c \
     src/runtime/draw_render_core.c
 ifeq ($(WITH_DRAW_ONLY_EXPERIMENT),1)
 FPS_SOURCES += $(DRAW_EXPERIMENT_SOURCES)
@@ -56,7 +57,7 @@ ALL_OBJECTS := $(sort $(FPS_OBJECTS))
 BIN_TARGETS := $(BIN_DIR)/kw_fps_patch.dll
 CONFIG_INPUTS := $(wildcard $(REPO_ROOT)/config/*)
 CONFIG_TARGETS := $(patsubst $(REPO_ROOT)/config/%,$(CONFIG_DIR)/%,$(CONFIG_INPUTS))
-.PHONY: all config developer clean test-config-build test-draw-tilt-cache test-render-clock-build test-stall-guard test-draw-budget test-draw-clock test-draw-scratch test-draw-interpolation \
+.PHONY: all config developer clean test-config-build test-draw-camera-motion test-draw-camera-bridge-build test-draw-tilt-cache test-render-clock-build test-stall-guard test-draw-budget test-draw-clock test-draw-scratch test-draw-interpolation \
     test-draw-layout-build test-draw-hook-transaction test-draw-native-plan-build test-draw-render-core test-draw-render-core-build \
     test-draw-native-bridge-build test-draw-native-scheduler test-draw-native-scheduler-build test-draw-native-runtime-build test-draw-simulation-guard test-draw-matrix-entry-build
 all: $(BIN_DIR)/kw_fps_patch.dll config
@@ -82,6 +83,18 @@ test-draw-tilt-cache:
 	@mkdir -p "$(OUT_DIR)/tests"
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror "$(REPO_ROOT)/tests/test_draw_tilt_cache.c" -o "$(OUT_DIR)/tests/test_draw_tilt_cache"
 	"$(OUT_DIR)/tests/test_draw_tilt_cache"
+
+test-draw-camera-motion:
+	@mkdir -p "$(OUT_DIR)/tests"
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror "$(REPO_ROOT)/tests/test_draw_camera_motion.c" -lm -o "$(OUT_DIR)/tests/test_draw_camera_motion"
+	"$(OUT_DIR)/tests/test_draw_camera_motion"
+
+test-draw-camera-bridge-build: $(OUT_DIR)/tests/test_draw_camera_bridge.exe
+
+$(OUT_DIR)/tests/test_draw_camera_bridge.exe: $(REPO_ROOT)/tests/test_draw_camera_bridge.c \
+    $(REPO_ROOT)/src/runtime/draw_camera_bridge.c $(wildcard $(REPO_ROOT)/src/runtime/*.h)
+	@mkdir -p "$(@D)"
+	$(WINDOWS_CC) $(CPPFLAGS) $(CFLAGS) -static "$<" -lm -o "$@"
 
 $(OUT_DIR)/tests/test_config.exe: $(REPO_ROOT)/tests/test_config.c $(REPO_ROOT)/src/runtime/config.c
 	@mkdir -p "$(OUT_DIR)/tests"
@@ -138,18 +151,18 @@ test-draw-native-bridge-build: $(OUT_DIR)/tests/test_draw_native_bridge.exe
 test-draw-native-runtime-build: $(OUT_DIR)/tests/test_draw_native_runtime.exe
 $(OUT_DIR)/tests/test_draw_native_runtime.exe: $(REPO_ROOT)/tests/test_draw_native_runtime.c \
     $(REPO_ROOT)/src/runtime/draw_native_runtime.c $(REPO_ROOT)/src/runtime/draw_native_bridge.c \
-    $(REPO_ROOT)/src/runtime/draw_native_scheduler.c $(REPO_ROOT)/src/runtime/draw_render_core.c \
+    $(REPO_ROOT)/src/runtime/draw_native_scheduler.c $(REPO_ROOT)/src/runtime/draw_render_core.c $(REPO_ROOT)/src/runtime/draw_camera_bridge.c \
     $(wildcard $(REPO_ROOT)/src/runtime/*.h) $(KWMOD_SDK_ROOT)/src/timing/common.c
 	@mkdir -p "$(@D)"
 	$(WINDOWS_CC) $(CPPFLAGS) $(CFLAGS) -static "$(REPO_ROOT)/tests/test_draw_native_runtime.c" \
 	    "$(REPO_ROOT)/src/runtime/draw_native_bridge.c" "$(REPO_ROOT)/src/runtime/draw_native_scheduler.c" \
-	    "$(REPO_ROOT)/src/runtime/draw_render_core.c" "$(KWMOD_SDK_ROOT)/src/timing/common.c" -lwinmm -o "$@"
+	    "$(REPO_ROOT)/src/runtime/draw_render_core.c" "$(REPO_ROOT)/src/runtime/draw_camera_bridge.c" "$(KWMOD_SDK_ROOT)/src/timing/common.c" -lwinmm -lm -o "$@"
 $(OUT_DIR)/tests/test_draw_native_bridge.exe: $(REPO_ROOT)/tests/test_draw_native_bridge.c \
-    $(REPO_ROOT)/src/runtime/draw_native_bridge.c $(REPO_ROOT)/src/runtime/draw_render_core.c \
+    $(REPO_ROOT)/src/runtime/draw_native_bridge.c $(REPO_ROOT)/src/runtime/draw_render_core.c $(REPO_ROOT)/src/runtime/draw_camera_bridge.c \
     $(wildcard $(REPO_ROOT)/src/runtime/*.h)
 	@mkdir -p "$(@D)"
 	$(WINDOWS_CC) $(CPPFLAGS) $(CFLAGS) -static "$(REPO_ROOT)/tests/test_draw_native_bridge.c" \
-	    "$(REPO_ROOT)/src/runtime/draw_render_core.c" -o "$@"
+	    "$(REPO_ROOT)/src/runtime/draw_render_core.c" "$(REPO_ROOT)/src/runtime/draw_camera_bridge.c" -lm -o "$@"
 $(OUT_DIR)/tests/test_draw_native_plan.exe: $(REPO_ROOT)/tests/test_draw_native_plan.c \
     $(wildcard $(REPO_ROOT)/src/runtime/*.h) $(KWMOD_SDK_ROOT)/include/kwf/plugin.h
 	@mkdir -p "$(@D)"

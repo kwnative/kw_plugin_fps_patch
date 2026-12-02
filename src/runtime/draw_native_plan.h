@@ -11,7 +11,7 @@
 struct fps_draw_native_targets {
     uintptr_t particle, tracks, camera, draw, clock, position, matrix, phase;
 };
-enum { FPS_DRAW_NATIVE_HOOKS = 8, FPS_DRAW_NATIVE_MAX_HOOKS = 9, FPS_DRAW_NATIVE_MAX_BYTES = 14 };
+enum { FPS_DRAW_NATIVE_HOOKS = 8, FPS_DRAW_NATIVE_TILT_HOOKS = 9, FPS_DRAW_NATIVE_MAX_HOOKS = 11, FPS_DRAW_NATIVE_MAX_BYTES = 14 };
 struct fps_draw_native_plan {
     struct fps_draw_hook_edit edits[FPS_DRAW_NATIVE_MAX_HOOKS];
     unsigned char before[FPS_DRAW_NATIVE_MAX_HOOKS][FPS_DRAW_NATIVE_MAX_BYTES];
@@ -114,6 +114,67 @@ static inline uint32_t fps_draw_native_plan_add_tilt(struct fps_draw_native_plan
     if (result != KWF_OK) return result;
     plan->edits[8] = plan->edits[7];
     plan->edits[7] = (struct fps_draw_hook_edit){address, plan->before[8], plan->after[8], 5u};
+    plan->count = FPS_DRAW_NATIVE_TILT_HOOKS;
+    return KWF_OK;
+}
+
+static inline uint32_t fps_draw_native_plan_add_camera(struct fps_draw_native_plan *plan, const struct kwf_context *context,
+                                                        const struct fps_draw_camera_layout *camera,
+                                                        uintptr_t scroll_wrapper, uintptr_t zoom_wrapper)
+{
+    if (!plan || plan->count != FPS_DRAW_NATIVE_TILT_HOOKS || !context || !context->host || !context->host->reserve || !context->game_image ||
+        !camera || !scroll_wrapper || scroll_wrapper > UINT32_MAX || !zoom_wrapper ||
+        camera->scroll_slot > context->game_image_size || context->game_image_size - camera->scroll_slot < 4u ||
+        camera->zoom_site > context->game_image_size || context->game_image_size - camera->zoom_site < 14u ||
+        context->game_image > UINT32_MAX - context->game_image_size ||
+        camera->scroll_target > context->game_image_size || context->game_image_size - camera->scroll_target < 13u ||
+        camera->zoom_pitch > context->game_image_size || context->game_image_size - camera->zoom_pitch < 16u ||
+        camera->camera_rebuild > context->game_image_size || context->game_image_size - camera->camera_rebuild < 11u)
+        return KWF_ERROR;
+    uintptr_t slot = context->game_image + camera->scroll_slot, zoom = context->game_image + camera->zoom_site;
+    if (slot < zoom + 14u && zoom < slot + 4u) return KWF_CONFLICT;
+    for (unsigned i = 0; i < plan->count; ++i) {
+        const struct fps_draw_hook_edit *e = &plan->edits[i];
+        if ((slot < e->address + e->size && e->address < slot + 4u) ||
+            (zoom < e->address + e->size && e->address < zoom + 14u)) return KWF_CONFLICT;
+    }
+    uint32_t expected = (uint32_t)(context->game_image + camera->scroll_target), replacement = (uint32_t)scroll_wrapper;
+    memcpy(plan->before[9], (const void *)slot, 4u);
+    memcpy(plan->before[10], (const void *)zoom, 14u);
+    if (memcmp(plan->before[9], &expected, 4u) ||
+        memcmp(plan->before[10], "\xf3\x0f\x5c\x55\xf4\x8b\x06\x8b\xce\xf3\x0f\x11\x53\x90", 14u) ||
+        memcmp((const void *)(context->game_image + camera->scroll_target), "\x55\x8b\xec\xa1", 4u) ||
+        memcmp((const void *)(context->game_image + camera->zoom_pitch), "\x55\x8b\xec\xa1", 4u) ||
+        memcmp((const void *)(context->game_image + camera->camera_rebuild),
+               "\x55\x8b\xec\x83\xec\x3c\x53\x8b\xd9\x6a\x01", 11u) ||
+        !fps_draw_hook_encode_branch(plan->after[10], 14u, zoom, zoom_wrapper, 0)) return KWF_CONFLICT;
+    memcpy(plan->after[9], &replacement, 4u);
+    uint32_t r = context->host->reserve(context->owner, slot, 4u);
+    if (r != KWF_OK) return r;
+    r = context->host->reserve(context->owner, zoom, 14u);
+    if (r != KWF_OK) return r;
+    /* These native functions are called directly by the bridge. Their entry
+     * bytes must stay stable throughout activation and execution. */
+    const u32 sites[] = {camera->scroll_target, camera->zoom_pitch, camera->camera_rebuild};
+    const u32 sizes[] = {13u, 16u, 11u};
+    for (unsigned i = 0; i < 3u; ++i) {
+        uintptr_t address = context->game_image + sites[i];
+        if ((address < slot + 4u && slot < address + sizes[i]) ||
+            (address < zoom + 14u && zoom < address + sizes[i])) return KWF_CONFLICT;
+        for (unsigned j = 0; j < plan->count; ++j) {
+            const struct fps_draw_hook_edit *e = &plan->edits[j];
+            if (address < e->address + e->size && e->address < address + sizes[i]) return KWF_CONFLICT;
+        }
+        for (unsigned j = 0; j < i; ++j) {
+            uintptr_t other = context->game_image + sites[j];
+            if (address < other + sizes[j] && other < address + sizes[i]) return KWF_CONFLICT;
+        }
+        r = context->host->reserve(context->owner, address, sizes[i]);
+        if (r != KWF_OK) return r;
+    }
+    plan->edits[10] = plan->edits[8];
+    plan->edits[8] = (struct fps_draw_hook_edit){slot, plan->before[9], plan->after[9], 4u};
+    plan->edits[9] = (struct fps_draw_hook_edit){zoom, plan->before[10], plan->after[10], 14u};
     plan->count = FPS_DRAW_NATIVE_MAX_HOOKS;
     return KWF_OK;
 }

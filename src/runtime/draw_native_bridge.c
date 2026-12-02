@@ -5,6 +5,7 @@
 #include "draw_budget.h"
 #ifdef KWFPS_NATIVE_RUNTIME_TESTING
 #include "draw_tilt_cache.h"
+#include "draw_camera_bridge.h"
 #endif
 #include <kwengine/hook_context.h>
 
@@ -39,6 +40,8 @@ static struct fps_draw_tilt_cache bridge_test_tilt_cache;
 static uint32_t bridge_test_tilt_stored, bridge_test_tilt_reused, bridge_test_tilt_missed;
 typedef uint8_t (__attribute__((thiscall)) *bridge_test_tilt_fn)(void *, float *);
 static bridge_test_tilt_fn bridge_test_native_tilt;
+static BOOL bridge_test_camera;
+void fps_draw_bridge_test_camera_enable(void) { bridge_test_camera = TRUE; }
 static uint8_t __attribute__((thiscall)) bridge_test_tilt(void *object, float *out)
 {
     uint8_t result = bridge_test_native_tilt(object, out);
@@ -252,6 +255,10 @@ static uint32_t __attribute__((thiscall)) bridge_monitor_draw(void *display)
     if (bridge_test_native_tilt) fps_draw_tilt_new_epoch(&bridge_test_tilt_cache);
     if (bridge_test_native_presentation) return bridge_draw(display);
     if (bridge_test_before_draw) bridge_test_before_draw();
+    if (bridge_test_camera) {
+        if (bridge_test_native_presentation) fps_camera_bridge_before_native();
+        else fps_camera_bridge_cancel();
+    }
 #endif
 #ifdef KWFPS_NATIVE_RUNTIME_TESTING
     if (!bridge_owner && bridge_test_post_draw) {

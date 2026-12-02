@@ -38,6 +38,7 @@ void fps_draw_bridge_test_clock_trace(fps_draw_test_clock_sink sink);
 void fps_draw_bridge_use_default_config(void);
 uintptr_t fps_draw_bridge_test_tilt_target(uintptr_t native_target);
 void fps_draw_bridge_test_tilt_counts(uint32_t *stored, uint32_t *reused, uint32_t *missed);
+void fps_draw_bridge_test_camera_enable(void);
 void fps_draw_bridge_test_native_targets(uintptr_t position_entry, uintptr_t matrix_entry, void (*before_draw)(void));
 BOOL fps_draw_bridge_test_native_begin(DWORD thread, uint32_t client_frame, uint32_t logic_frame, float alpha);
 void fps_draw_bridge_test_native_end(void);

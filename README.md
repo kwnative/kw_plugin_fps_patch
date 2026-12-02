@@ -80,7 +80,8 @@ Use `make install DESTDIR=/absolute/path/to/payload` to stage this component.
 `DESTDIR` and `BUNDLE_DIR` select dedicated payload directories, never a live game directory.
 
 In `plugins/kw_fps_patch.ini`, `renderer=draw_only` selects the default
-renderer, which retains native simulation timing and adds visual draws.
+renderer, which retains native simulation timing and adds visual draws. Camera
+scrolling and zoom-related movement are smoothed across those draws.
 Set `renderer=legacy` to use the original FPS scheduler. `target_fps` accepts
 45–150 for `draw_only` (default 150), and 45, 60, 75 or 90 for `legacy`. Values above the
 selected renderer's maximum are clamped to that maximum. `stall_guard=1`

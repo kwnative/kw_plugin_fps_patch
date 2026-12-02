@@ -1,6 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 N.Leiten
  * SPDX-License-Identifier: LicenseRef-KW-Game-Plugin */
 #include "draw_native_runtime.h"
+#ifdef KWFPS_NATIVE_RUNTIME_TESTING
+#include "draw_camera_bridge.h"
+#endif
 #include "draw_native_scheduler.h"
 #ifdef KWFPS_NATIVE_RUNTIME_TESTING
 static uint32_t runtime_default_mode, runtime_default_guard, runtime_default_diagnostics;
@@ -30,6 +33,7 @@ static uint32_t runtime_test_motion_trace, runtime_test_forward_alpha;
 static uint32_t runtime_test_native_delay, runtime_test_native_ready;
 static uint32_t runtime_test_clock_trace;
 static uint32_t runtime_test_tilt;
+static uint32_t runtime_test_camera;
 static uint32_t runtime_test_native_draws;
 static uint32_t runtime_test_sim_guard;
 static uint32_t runtime_test_mode_trace, runtime_test_mode_valid, runtime_test_mode_last, runtime_test_active_last;
@@ -89,6 +93,18 @@ static int runtime_executable(const void *address)
 }
 static uint32_t runtime_now(void *unused) { (void)unused; return timeGetTime(); }
 static void runtime_wait(void *unused, uint32_t milliseconds) { (void)unused; Sleep(milliseconds); }
+#ifdef KWFPS_NATIVE_RUNTIME_TESTING
+static unsigned runtime_camera_parts(void)
+{
+    if (!runtime_active || (runtime_test_sim_guard && runtime_test_guard.blocked)) return 1u;
+    const u8 *logic = *(const u8 **)(uintptr_t)runtime_logic_global;
+    if (!runtime_readable(logic, 0x140u) || logic[0x3cu] != 1u || logic[0x13cu]) return 1u;
+    uint32_t mode = load_u32(logic + 0x120u);
+    if (mode >= 32u || !(runtime_mode_mask & (1u << mode))) return 1u;
+    struct fps_draw_cadence cadence = runtime_scheduler.cadence;
+    return 1u + fps_draw_cadence_next(&cadence);
+}
+#endif
 
 static int runtime_client_frame(uint32_t *frame)
 {
@@ -228,6 +244,9 @@ static void runtime_render_phase(uint32_t phase)
         LARGE_INTEGER begin, end;
         int timed = QueryPerformanceCounter(&begin) != 0;
         if (!fps_draw_bridge_begin(thread, client_frame, frame, alpha, numerator, denominator)) break;
+#ifdef KWFPS_NATIVE_RUNTIME_TESTING
+        if (runtime_test_camera) fps_camera_bridge_before_extra();
+#endif
         (void)((runtime_draw_fn)table[0x30u / 4u])(display);
         fps_draw_bridge_end();
 #ifdef KWFPS_NATIVE_RUNTIME_TESTING
@@ -241,6 +260,13 @@ static void runtime_render_phase(uint32_t phase)
                 fps_draw_bridge_test_tilt_counts(&stored, &reused, &missed);
                 wsprintfA(message, "NATIVE_TILT stored=%lu reused=%lu missed=%lu", (unsigned long)stored,
                           (unsigned long)reused, (unsigned long)missed);
+                runtime_context->host->log(runtime_context->owner, message);
+            }
+            if (runtime_test_camera) {
+                uint32_t scroll_count, zoom_count, extra_count;
+                fps_camera_bridge_counts(&scroll_count, &zoom_count, &extra_count);
+                wsprintfA(message, "NATIVE_CAMERA scroll=%lu zoom=%lu zoom_entries=%lu extra_steps=%lu", (unsigned long)scroll_count,
+                          (unsigned long)zoom_count, (unsigned long)fps_camera_bridge_zoom_entries(), (unsigned long)extra_count);
                 runtime_context->host->log(runtime_context->owner, message);
             }
         }
@@ -497,6 +523,7 @@ uint32_t fps_draw_runtime_prepare(const struct kwf_context *context, const GameL
 {
 #ifdef KWFPS_NATIVE_RUNTIME_TESTING
     u32 native_matrix_entry = 0, tilt_call = 0, tilt_target = 0;
+    struct fps_draw_camera_layout camera = {0};
 #endif
     if (runtime_prepared || !context || context->role != KWF_ROLE_RENDERED || !game || !game->module ||
         context->game_image != (uintptr_t)game->module || context->game_image_size != game->pe_size_of_image || !mode_mask ||
@@ -509,7 +536,7 @@ uint32_t fps_draw_runtime_prepare(const struct kwf_context *context, const GameL
     runtime_test_requested_fps = target_fps;
     if (runtime_default_mode) {
         runtime_test_post_native = runtime_test_forward_alpha = runtime_test_native_delay = 1;
-        runtime_test_menu = runtime_test_tilt = 1;
+        runtime_test_menu = runtime_test_tilt = runtime_test_camera = 1;
         runtime_test_sim_guard = runtime_default_guard;
         runtime_test_guard_tolerance = 108;
         fps_draw_bridge_test_post_draw(runtime_test_after_native);
@@ -562,6 +589,12 @@ uint32_t fps_draw_runtime_prepare(const struct kwf_context *context, const GameL
                 (requested[0] == '1' && !runtime_test_native_delay)) return KWF_UNSUPPORTED;
             runtime_test_tilt = requested[0] == '1';
         }
+        size = GetEnvironmentVariableA("KWFPS_TEST_CAMERA", requested, sizeof(requested));
+        if (size) {
+            if (size != 1 || (requested[0] != '0' && requested[0] != '1') ||
+                (requested[0] == '1' && (!runtime_test_native_delay || !runtime_test_tilt))) return KWF_UNSUPPORTED;
+            runtime_test_camera = requested[0] == '1';
+        }
         size = GetEnvironmentVariableA("KWFPS_TEST_SIM_GUARD", requested, sizeof(requested));
         if (size) {
             if (size != 1 || (requested[0] != '0' && requested[0] != '1')) return KWF_UNSUPPORTED;
@@ -605,6 +638,7 @@ uint32_t fps_draw_runtime_prepare(const struct kwf_context *context, const GameL
     if (runtime_test_native_delay && !fps_draw_only_resolve_matrix_entry(game, &runtime_layout, &native_matrix_entry))
         return KWF_UNSUPPORTED;
     if (runtime_test_tilt && !fps_draw_only_resolve_tilt(game, &tilt_call, &tilt_target)) return KWF_UNSUPPORTED;
+    if (runtime_test_camera && !fps_draw_only_resolve_camera(game, &camera)) return KWF_UNSUPPORTED;
     if (runtime_test_native_delay) {
         uint32_t reservation = fps_draw_native_reserve_matrix_entry(context, native_matrix_entry);
         if (reservation != KWF_OK) return reservation;
@@ -630,6 +664,20 @@ uint32_t fps_draw_runtime_prepare(const struct kwf_context *context, const GameL
     if (result == KWF_OK && runtime_test_tilt) {
         uintptr_t wrapper = fps_draw_bridge_test_tilt_target(context->game_image + tilt_target);
         result = fps_draw_native_plan_add_tilt(&runtime_plan, context, tilt_call, wrapper);
+    }
+    if (result == KWF_OK && runtime_test_camera) {
+        if (!fps_camera_bridge_configure(context->game_image + camera.scroll_target, context->game_image + camera.zoom_pitch,
+                                         context->game_image + camera.camera_rebuild,
+                                         context->game_image + game->camera_input.w3d_view_pointer,
+                                         context->game_image + camera.zoom_site + 14u,
+                                         (const volatile uint32_t *)game_address(game, game->pacing.previous_frame_time_ms),
+                                         runtime_camera_parts)) return KWF_ERROR;
+        result = fps_draw_native_plan_add_camera(&runtime_plan, context, &camera, fps_camera_bridge_scroll_target(),
+                                                 fps_camera_bridge_zoom_target());
+        if (result == KWF_OK) {
+            fps_draw_bridge_test_camera_enable();
+            context->host->log(context->owner, "draw-only camera movement and zoom hooks prepared");
+        }
     }
 #endif
     if (result == KWF_OK && !fps_draw_bridge_configure(&bridge)) return KWF_ERROR;
