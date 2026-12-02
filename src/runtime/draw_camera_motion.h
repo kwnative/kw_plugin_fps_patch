@@ -18,6 +18,29 @@ struct fps_camera_zoom {
     float step, last;
     unsigned pending;
 };
+
+/* Estimate the number of presentation steps actually achieved per native
+ * pass. This affects interpolation only; it never changes the FPS scheduler. */
+struct fps_camera_cadence {
+    unsigned samples[8], count, cursor, sum;
+};
+static inline void fps_camera_cadence_sample(struct fps_camera_cadence *s, unsigned extra)
+{
+    if (!s) return;
+    if (extra > 4u) extra = 4u;
+    if (s->count == 8u) s->sum -= s->samples[s->cursor];
+    else ++s->count;
+    s->samples[s->cursor] = extra;
+    s->sum += extra;
+    s->cursor = (s->cursor + 1u) % 8u;
+}
+static inline unsigned fps_camera_cadence_parts(const struct fps_camera_cadence *s, unsigned requested)
+{
+    if (!requested || requested > 5u) return 1u;
+    if (!s || !s->count) return requested;
+    const unsigned observed = 1u + (s->sum + s->count - 1u) / s->count;
+    return observed < requested ? observed : requested;
+}
 static inline int fps_camera_scroll_begin(struct fps_camera_scroll *s, uintptr_t view, const float delta[2],
                                           unsigned parts, int same_pass, float now[2])
 {

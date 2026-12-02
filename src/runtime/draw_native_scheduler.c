@@ -29,19 +29,28 @@ enum fps_draw_wait_result fps_draw_scheduler_wait(struct fps_draw_native_schedul
         estimate_ticks > scheduler->frequency) return FPS_DRAW_BAD_TIMING;
     if (!fps_draw_interval_due(interval, &due)) return FPS_DRAW_NO_SLOT;
     uint32_t elapsed = now(context) - previous_ms;
-    if (elapsed > due + 3u) return FPS_DRAW_LATE;
     uint64_t estimate_ms = estimate_ticks ? (estimate_ticks * 1000u + scheduler->frequency - 1u) / scheduler->frequency : 10u;
-    uint64_t earliest = elapsed > due ? elapsed : due;
-    /* If even an on-time draw cannot fit, do not sleep on the game thread
-     * merely to discover the same over-budget result at the deadline. */
-    if (earliest >= interval->end || estimate_ms > interval->end - earliest ||
-        reserve_ms > interval->end - earliest - estimate_ms) return FPS_DRAW_OVER_BUDGET;
-    for (unsigned waits = 0; elapsed < due && waits < 32u; ++waits) {
-        wait(context, 1u);
-        elapsed = now(context) - previous_ms;
-        if (elapsed > due + 3u) return FPS_DRAW_LATE;
+    unsigned waits = 0;
+    for (;;) {
+        /* An expired slot must never cause a catch-up draw. A later slot in
+         * the same native interval may still fit without delaying the next
+         * simulation update. */
+        if (elapsed > due + 3u) {
+            ++interval->next;
+            if (!fps_draw_interval_due(interval, &due)) return FPS_DRAW_LATE;
+            continue;
+        }
+        uint64_t earliest = elapsed > due ? elapsed : due;
+        if (earliest >= interval->end || estimate_ms > interval->end - earliest ||
+            reserve_ms > interval->end - earliest - estimate_ms) return FPS_DRAW_OVER_BUDGET;
+        while (elapsed < due && waits < 32u) {
+            wait(context, 1u);
+            ++waits;
+            elapsed = now(context) - previous_ms;
+        }
+        if (elapsed < due) return FPS_DRAW_BAD_TIMING;
+        if (elapsed > due + 3u) continue;
+        if (!fps_draw_interval_take(interval, elapsed, estimate_ms, reserve_ms)) return FPS_DRAW_OVER_BUDGET;
+        return FPS_DRAW_READY;
     }
-    if (elapsed < due) return FPS_DRAW_BAD_TIMING;
-    if (!fps_draw_interval_take(interval, elapsed, estimate_ms, reserve_ms)) return FPS_DRAW_OVER_BUDGET;
-    return FPS_DRAW_READY;
 }

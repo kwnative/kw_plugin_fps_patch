@@ -62,6 +62,9 @@ int main(void)
     if (camera_scroll(view, d) != 7 || moved[0] != 15) return 1;
     ++fixture_pass;
     fps_camera_bridge_before_native();
+    if (moved[0] != 15 || moved[1] != -10) return 1; /* New input remains pending despite timestamp rollover. */
+    ++fixture_pass;
+    fps_camera_bridge_before_native();
     if (moved[0] != 24 || moved[1] != -16) return 1; /* skipped draws drain at the next pass */
     *(float *)(view + 0x3c) = 100;
     *(float *)(view + 0x23dc) = 2;
@@ -72,13 +75,24 @@ int main(void)
         fixture_ecx != (uintptr_t)&fixture_object || !(fixture_flags & 1u) ||
         fixture_xmm0 != 0x3f800000u || fixture_xmm7 != 0x40000000u || fixture_x87 != 1.0f ||
         fixture_mxcsr_before != fixture_mxcsr_after || GetLastError() != 8765) return 1;
+    fps_camera_bridge_before_native();
+    if (*(float *)(view + 0x3c) != 97) return 1; /* Keep newly captured zoom for the extra draws. */
     for (unsigned i = 0; i < 3; ++i) fps_camera_bridge_before_extra();
     if (*(float *)(view + 0x3c) != 88 || pitch_calls != 3 || rebuild_calls != 3) return 1;
+    struct fps_camera_diagnostics diag;
+    fps_camera_bridge_diagnostics(&diag);
+    if (diag.scroll_split < 1 || diag.zoom_split < 1 || diag.extra_calls < 6 || diag.extra_pending < 6 || diag.extra_wrong_thread) return 1;
     fixture_zoom = 100;
     invoke_zoom();
     *(float *)(view + 0x3c) = 93; /* A separate zoom operation owns the new value. */
     fps_camera_bridge_before_extra();
     if (*(float *)(view + 0x3c) != 93 || pitch_calls != 3 || rebuild_calls != 3 || zoom.pending) return 1;
+    fixture_zoom = 100;
+    invoke_zoom();
+    fps_camera_bridge_before_native();
+    if (*(float *)(view + 0x3c) != 97) return 1;
+    fps_camera_bridge_before_native();
+    if (*(float *)(view + 0x3c) != 88 || zoom.pending) return 1; /* No extra draw: drain on a later native draw. */
     if (camera_scroll(view, d) != 7 || moved[0] != 27) return 1;
     active_view = NULL;
     fps_camera_bridge_before_extra();

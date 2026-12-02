@@ -3,6 +3,7 @@
 #include "draw_native_runtime.h"
 #ifdef KWFPS_NATIVE_RUNTIME_TESTING
 #include "draw_camera_bridge.h"
+#include "draw_camera_motion.h"
 #endif
 #include "draw_native_scheduler.h"
 #ifdef KWFPS_NATIVE_RUNTIME_TESTING
@@ -24,6 +25,7 @@ static LARGE_INTEGER runtime_frequency;
 static uint32_t runtime_mode_mask, runtime_prepared, runtime_active;
 #ifdef KWFPS_NATIVE_RUNTIME_TESTING
 static uint32_t runtime_test_draws;
+static struct fps_camera_cadence runtime_camera_cadence;
 static uint32_t runtime_test_phase;
 static uint32_t runtime_test_post_native, runtime_test_pending_phase;
 static DWORD runtime_test_pending_thread;
@@ -102,7 +104,7 @@ static unsigned runtime_camera_parts(void)
     uint32_t mode = load_u32(logic + 0x120u);
     if (mode >= 32u || !(runtime_mode_mask & (1u << mode))) return 1u;
     struct fps_draw_cadence cadence = runtime_scheduler.cadence;
-    return 1u + fps_draw_cadence_next(&cadence);
+    return fps_camera_cadence_parts(&runtime_camera_cadence, 1u + fps_draw_cadence_next(&cadence));
 }
 #endif
 
@@ -202,6 +204,16 @@ static void runtime_render_phase(uint32_t phase)
                 wsprintfA(message, "NATIVE_RUNTIME skipped=%lu frame=%lu reason=%u", (unsigned long)runtime_test_skipped,
                           (unsigned long)frame, (unsigned)wait_result);
                 runtime_context->host->log(runtime_context->owner, message);
+                if (runtime_test_camera && (!runtime_default_mode || runtime_default_diagnostics)) {
+                    struct fps_camera_diagnostics d;
+                    fps_camera_bridge_diagnostics(&d);
+                    char detail[224];
+                    wsprintfA(detail, "NATIVE_CAMERA_DIAG split_scroll=%lu split_zoom=%lu drain_scroll=%lu drain_zoom=%lu cancel=%lu extra_calls=%lu extra_pending=%lu extra_wrong_thread=%lu parts=%u",
+                              (unsigned long)d.scroll_split, (unsigned long)d.zoom_split, (unsigned long)d.native_scroll_drain,
+                              (unsigned long)d.native_zoom_drain, (unsigned long)d.cancelled_pending, (unsigned long)d.extra_calls,
+                              (unsigned long)d.extra_pending, (unsigned long)d.extra_wrong_thread, runtime_camera_parts());
+                    runtime_context->host->log(runtime_context->owner, detail);
+                }
             }
 #endif
             break;
@@ -268,6 +280,14 @@ static void runtime_render_phase(uint32_t phase)
                 wsprintfA(message, "NATIVE_CAMERA scroll=%lu zoom=%lu zoom_entries=%lu extra_steps=%lu", (unsigned long)scroll_count,
                           (unsigned long)zoom_count, (unsigned long)fps_camera_bridge_zoom_entries(), (unsigned long)extra_count);
                 runtime_context->host->log(runtime_context->owner, message);
+                struct fps_camera_diagnostics d;
+                fps_camera_bridge_diagnostics(&d);
+                char detail[224];
+                wsprintfA(detail, "NATIVE_CAMERA_DIAG split_scroll=%lu split_zoom=%lu drain_scroll=%lu drain_zoom=%lu cancel=%lu extra_calls=%lu extra_pending=%lu extra_wrong_thread=%lu parts=%u",
+                          (unsigned long)d.scroll_split, (unsigned long)d.zoom_split, (unsigned long)d.native_scroll_drain,
+                          (unsigned long)d.native_zoom_drain, (unsigned long)d.cancelled_pending, (unsigned long)d.extra_calls,
+                          (unsigned long)d.extra_pending, (unsigned long)d.extra_wrong_thread, runtime_camera_parts());
+                runtime_context->host->log(runtime_context->owner, detail);
             }
         }
 #endif
@@ -470,7 +490,12 @@ static void runtime_test_after_native(void)
         uint32_t phase = runtime_test_pending_phase;
         runtime_test_pending_phase = 0;
         runtime_test_pending_thread = 0;
-        if (phase) runtime_render_phase(phase);
+        if (phase) {
+            const uint32_t previous_draws = runtime_test_draws;
+            const int observe_camera = runtime_test_camera && runtime_test_native_ready;
+            runtime_render_phase(phase);
+            if (observe_camera) fps_camera_cadence_sample(&runtime_camera_cadence, runtime_test_draws - previous_draws);
+        }
         runtime_test_native_ready = 0;
         if (runtime_test_menu) runtime_test_render_menu();
     } else if (!runtime_test_pending_thread) runtime_test_render_menu();

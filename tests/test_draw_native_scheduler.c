@@ -66,6 +66,17 @@ int main(void)
     clock.now = 166; clock.waits = 0;
     assert(fps_draw_scheduler_wait(&scheduler, &interval, 166, 2000, 2, fake_now, fake_wait, &clock) == FPS_DRAW_READY);
     assert(clock.now == 177 && clock.waits == 11);
+    /* A late first optional slot must not suppress later slots that can
+     * still fit inside the same native interval. */
+    assert(fps_draw_scheduler_init(&scheduler, 150, 1000000));
+    assert(fps_draw_scheduler_interval(&scheduler, &interval, 1, 30, 15, 1.0f, 66.0f));
+    clock.now = 111; clock.increment = 1; clock.waits = 0;
+    assert(fps_draw_scheduler_wait(&scheduler, &interval, 100, 2000, 5, fake_now, fake_wait, &clock) == FPS_DRAW_READY);
+    assert(clock.now == 114 && interval.next == 2 && clock.waits == 3);
+    assert(fps_draw_scheduler_interval(&scheduler, &interval, 1, 30, 15, 1.0f, 66.0f));
+    clock.now = 140; clock.waits = 0;
+    assert(fps_draw_scheduler_wait(&scheduler, &interval, 100, 2000, 5, fake_now, fake_wait, &clock) == FPS_DRAW_LATE);
+    assert(clock.waits == 0);
     puts("PASS native draw scheduler rates, timing, budget, NaN rejection and timer wrap");
     return 0;
 }

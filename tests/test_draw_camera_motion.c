@@ -8,6 +8,27 @@
 
 int main(void)
 {
+    struct fps_camera_cadence cadence = {0};
+    assert(fps_camera_cadence_parts(&cadence, 5) == 5);
+    for (unsigned i = 0; i < 8; ++i) fps_camera_cadence_sample(&cadence, i & 1u);
+    assert(fps_camera_cadence_parts(&cadence, 5) == 2);
+    for (unsigned i = 0; i < 8; ++i) fps_camera_cadence_sample(&cadence, 4);
+    assert(fps_camera_cadence_parts(&cadence, 5) == 5);
+    assert(fps_camera_cadence_parts(&cadence, 2) == 2);
+    for (unsigned i = 0; i < 8; ++i) fps_camera_cadence_sample(&cadence, 0);
+    assert(fps_camera_cadence_parts(&cadence, 5) == 1);
+    /* Changing the interpolation count after missed draws preserves motion. */
+    struct fps_camera_scroll changing = {0};
+    float move[2] = {10, 0}, step[2], travelled = 0;
+    assert(fps_camera_scroll_begin(&changing, 1, move, 5, 0, step));
+    travelled += step[0];
+    assert(fps_camera_scroll_take(&changing, 1, 0, step));
+    travelled += step[0];
+    assert(fps_camera_scroll_begin(&changing, 1, move, 2, 0, step));
+    travelled += step[0];
+    assert(fps_camera_scroll_take(&changing, 1, 1, step));
+    travelled += step[0];
+    assert(fabsf(travelled - 20) < 0.0001f);
     for (unsigned parts = 1; parts <= 5; ++parts) {
         struct fps_camera_scroll scroll = {0};
         struct fps_camera_zoom zoom = {0};

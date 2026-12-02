@@ -14,7 +14,9 @@ static const volatile uint32_t *camera_pass_start;
 static struct fps_camera_scroll scroll;
 static struct fps_camera_zoom zoom;
 static uint32_t scroll_pass;
+static int scroll_fresh, zoom_fresh;
 static uint32_t scroll_calls, zoom_calls, zoom_entries, extra_steps;
+static struct fps_camera_diagnostics diagnostics;
 static DWORD owner;
 static uintptr_t zoom_continue __attribute__((used));
 
@@ -27,9 +29,14 @@ static int __attribute__((thiscall)) camera_scroll(void *view, const float *delt
     struct kwengine_hook_context saved;
     kwengine_hook_context_save(&saved);
     float part[2];
-    int split = fps_camera_scroll_begin(&scroll, (uintptr_t)view, delta, requested_parts(),
+    const unsigned parts = requested_parts();
+    int split = fps_camera_scroll_begin(&scroll, (uintptr_t)view, delta, parts,
                                         scroll.pending && scroll_pass == *camera_pass_start, part);
-    if (split) ++scroll_calls;
+    if (split) {
+        ++scroll_calls;
+        scroll_fresh = scroll.pending != 0;
+        if (parts > 1u) ++diagnostics.scroll_split;
+    }
     scroll_pass = *camera_pass_start;
     kwengine_hook_context_restore(&saved);
     return original_scroll(view, split ? part : delta);
@@ -42,9 +49,12 @@ static void __attribute__((used, noinline)) camera_zoom_split(void *view, float 
     ++zoom_entries;
     if (!value) goto done;
     if (!owner && camera_current(view)) owner = GetCurrentThreadId();
-    if (!camera_current(view) || (owner && owner != GetCurrentThreadId()) ||
-        !fps_camera_zoom_begin(&zoom, (uintptr_t)view, *value, -delta, requested_parts(), value)) *value -= delta;
-    else ++zoom_calls;
+    if (!camera_current(view) || (owner && owner != GetCurrentThreadId())) *value -= delta;
+    else {
+        const unsigned parts = requested_parts();
+        if (!fps_camera_zoom_begin(&zoom, (uintptr_t)view, *value, -delta, parts, value)) *value -= delta;
+        else { ++zoom_calls; zoom_fresh = zoom.pending != 0; if (parts > 1u) ++diagnostics.zoom_split; }
+    }
 done:
     SetLastError(saved_error);
 }
@@ -99,12 +109,20 @@ void fps_camera_bridge_before_native(void)
     struct kwengine_hook_context saved;
     kwengine_hook_context_save(&saved);
     void *view = *view_global;
-    if (scroll_pass != *camera_pass_start) camera_apply_scroll(view, 1);
-    camera_apply_zoom(view, 1);
+    /* Input can precede the first native draw after the engine changes its
+     * frame timestamp. Keep that new motion for the extra presentation
+     * frames; only drain leftovers at a later native draw. */
+    if (scroll_fresh) scroll_fresh = 0;
+    else if (scroll.pending) { ++diagnostics.native_scroll_drain; camera_apply_scroll(view, 1); }
+    if (zoom_fresh) zoom_fresh = 0;
+    else if (zoom.pending) { ++diagnostics.native_zoom_drain; camera_apply_zoom(view, 1); }
     kwengine_hook_context_restore(&saved);
 }
 void fps_camera_bridge_before_extra(void)
 {
+    ++diagnostics.extra_calls;
+    if (scroll.pending || zoom.pending) ++diagnostics.extra_pending;
+    if (owner && owner != GetCurrentThreadId()) ++diagnostics.extra_wrong_thread;
     if ((!scroll.pending && !zoom.pending) || !view_global || !owner || owner != GetCurrentThreadId()) return;
     struct kwengine_hook_context saved;
     kwengine_hook_context_save(&saved);
@@ -115,8 +133,14 @@ void fps_camera_bridge_before_extra(void)
 }
 void fps_camera_bridge_cancel(void)
 {
+    if (scroll.pending || zoom.pending) ++diagnostics.cancelled_pending;
     fps_camera_scroll_cancel(&scroll);
     fps_camera_zoom_cancel(&zoom);
+    scroll_fresh = zoom_fresh = 0;
+}
+void fps_camera_bridge_diagnostics(struct fps_camera_diagnostics *out)
+{
+    if (out) *out = diagnostics;
 }
 void fps_camera_bridge_counts(uint32_t *scroll_count, uint32_t *zoom_count, uint32_t *extra_count)
 {
