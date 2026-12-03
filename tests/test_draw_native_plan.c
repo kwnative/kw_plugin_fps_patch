@@ -4,6 +4,7 @@
  * against the supplied PE images; no engine code is executed here. */
 #include "../src/runtime/draw_native_plan.h"
 #include <stdio.h>
+#include "patch_tools_fixture.h"
 
 static struct fps_draw_only_layout fixture_layout;
 BOOL fps_draw_only_resolve(const GameLayout *game, struct fps_draw_only_layout *out)
@@ -146,7 +147,40 @@ int main(void)
     for (unsigned i = plan.count; i; --i)
         if (mock_restore(&mock, plan.edits[i - 1].address, plan.edits[i - 1].size) != KWF_OK) return 1;
     if (memcmp(image + camera.scroll_slot, &scroll_original, 4) || image[camera.zoom_site] != 0xf3 || image[256] != 0xff) return 1;
-    puts("PASS native hook plan: no prepare writes, activation, loader rollback and slot ownership");
+    struct patch_fixture modern = {0};
+    modern.bytes = image;
+    modern.length = 4096;
+    modern.mode = 1;
+    context = fixture_context(&modern, &host);
+    if (fps_draw_native_plan_prepare(&plan, &context, &game, &fixture_layout, &targets, original_slot) != KWF_OK ||
+        fps_draw_native_plan_add_tilt(&plan, &context, 600, destination) != KWF_OK ||
+        fps_draw_native_plan_add_camera(&plan, &context, &camera, destination, destination) != KWF_OK ||
+        modern.registry.count != 14 || modern.reservations != 3 || modern.writes || modern.legacy_calls) return 1;
+    u8 ready[4096];
+    memcpy(ready, image, sizeof(ready));
+    for (unsigned fail = 1; fail <= plan.count; ++fail) {
+        modern.writes = 0;
+        modern.fail_at = fail;
+        if (fps_draw_native_plan_activate(&plan, &context) != KWF_ERROR || memcmp(ready, image, sizeof(ready)) ||
+            modern.legacy_calls) return 1;
+    }
+    modern.writes = modern.fail_at = 0;
+    if (fps_draw_native_plan_activate(&plan, &context) != KWF_OK || modern.writes != 11 || image[256] != 0xe9) return 1;
+    struct kwf_patch_edit restore[FPS_DRAW_NATIVE_MAX_HOOKS];
+    for (unsigned i = 0; i < plan.count; ++i)
+        restore[i] = (struct kwf_patch_edit){sizeof(restore[i]), plan.edits[i].size, plan.edits[i].address,
+                                           plan.edits[i].before, plan.edits[i].after};
+    struct kwf_patch_report report = {0};
+    report.size = sizeof(report);
+    if (fixture_transact(&modern, restore, plan.count, KWF_PATCH_RESTORE, &report) != KWF_OK ||
+        memcmp(ready, image, sizeof(ready))) return 1;
+    kwf_registry_dispose(&modern.registry);
+    protected_slot = (uint32_t)(uintptr_t)(image + 1000);
+    memcpy(image + 705, &protected_slot, 4);
+    if (kwf_reserve(&modern.registry, 2, protected_slot, 4) != KWF_OK ||
+        fps_draw_native_reserve_matrix_entry(&context, 700) != KWF_CONFLICT || modern.registry.count != 1) return 1;
+    kwf_registry_dispose(&modern.registry);
+    puts("PASS native hook plan: SDK/legacy paths, 11-site failure injection, all-or-none guards and slot ownership");
     VirtualFree(image, 0, MEM_RELEASE);
     return 0;
 }

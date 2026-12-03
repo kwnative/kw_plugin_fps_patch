@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 N.Leiten
  * SPDX-License-Identifier: LicenseRef-KW-Game-Plugin */
 #include "draw_only_layout.h"
+#include "patch_service.h"
 #include <limits.h>
 
 struct scan_image {
@@ -65,27 +66,63 @@ static BOOL relative_call(const struct scan_image *image, u32 instruction, u32 *
     *target = (u32)value; return TRUE;
 }
 
-static BOOL resolve_camera_encoded(const GameLayout *game, u32 encoded_base, struct fps_draw_camera_layout *out)
+static BOOL resolve_camera_encoded(const GameLayout *game, u32 encoded_base, const struct kwf_context *context,
+                                    struct fps_draw_camera_layout *out)
 {
     struct scan_image image;
     struct fps_draw_camera_layout result = {0};
     if (!out || !scan_open(game, encoded_base, &image)) return FALSE;
     u32 scroll_count = 0, zoom_count = 0, slot_count = 0;
-    for (u32 i = 0; i < image.count; ++i) {
-        const IMAGE_SECTION_HEADER *s = image.sections + i;
-        u32 at = s->VirtualAddress, size = s->Misc.VirtualSize;
-        if (!span(at, size, image.size) || !(s->Characteristics & IMAGE_SCN_MEM_READ)) continue;
-        if ((s->Characteristics & IMAGE_SCN_MEM_EXECUTE) && size >= 44u) {
-            for (u32 n = 0; n <= size - 44u; ++n) {
-                const u8 *p = image.base + at + n;
-                if (!memcmp(p, "\x55\x8b\xec\xa1", 4) &&
-                    !memcmp(p + 8, "\x83\xec\x64\x80\xb8\xcc\x00\x00\x00\x00\x53\x8b\xd9\x74\x0d", 15) &&
-                    !memcmp(p + 23, "\x80\x7b\x44\x00\x74\x07\x33\xc0\xe9", 9) &&
-                    !memcmp(p + 36, "\x80\xbb\xf1\x24\x00\x00\x00\x75", 8)) {
-                    result.scroll_target = at + n; ++scroll_count;
-                }
-                if (!memcmp(p, "\xf3\x0f\x5c\x55\xf4\x8b\x06\x8b\xce\xf3\x0f\x11\x53\x90", 14)) {
-                    result.zoom_site = at + n; ++zoom_count;
+    const struct kwf_patch_tools *tools = NULL;
+    if (context && fps_patch_tools_get(context, &tools) != KWF_OK) return FALSE;
+    if (tools) {
+        /* Instruction signatures remain plugin-owned. Only generic uniqueness
+         * and section traversal move into the optional loader service. */
+        static const unsigned char scroll_pattern[44] = {
+            0x55, 0x8b, 0xec, 0xa1, 0, 0, 0, 0,
+            0x83, 0xec, 0x64, 0x80, 0xb8, 0xcc, 0, 0, 0, 0, 0x53, 0x8b, 0xd9, 0x74, 0x0d,
+            0x80, 0x7b, 0x44, 0, 0x74, 0x07, 0x33, 0xc0, 0xe9, 0, 0, 0, 0,
+            0x80, 0xbb, 0xf1, 0x24, 0, 0, 0, 0x75
+        };
+        unsigned char scroll_mask[44];
+        memset(scroll_mask, 255, sizeof(scroll_mask));
+        memset(scroll_mask + 4, 0, 4);
+        memset(scroll_mask + 32, 0, 4);
+        static const unsigned char zoom_pattern[] = "\xf3\x0f\x5c\x55\xf4\x8b\x06\x8b\xce\xf3\x0f\x11\x53\x90";
+        struct kwf_patch_search search = {0};
+        search.size = sizeof(search);
+        search.image = (struct kwf_patch_image){sizeof(search.image), image.size, KWF_PATCH_CURRENT, (uintptr_t)image.base};
+        search.required_sections = KWF_SECTION_READ | KWF_SECTION_EXECUTE;
+        search.pattern = scroll_pattern;
+        search.mask = scroll_mask;
+        search.length = sizeof(scroll_pattern);
+        struct kwf_patch_match match = {0};
+        match.size = sizeof(match);
+        if (tools->find_unique(context->owner, &search, &match) != KWF_OK) return FALSE;
+        result.scroll_target = match.rva;
+        search.pattern = zoom_pattern;
+        search.mask = NULL;
+        search.length = sizeof(zoom_pattern) - 1u;
+        if (tools->find_unique(context->owner, &search, &match) != KWF_OK) return FALSE;
+        result.zoom_site = match.rva;
+        scroll_count = zoom_count = 1;
+    } else {
+        for (u32 i = 0; i < image.count; ++i) {
+            const IMAGE_SECTION_HEADER *s = image.sections + i;
+            u32 at = s->VirtualAddress, size = s->Misc.VirtualSize;
+            if (!span(at, size, image.size) || !(s->Characteristics & IMAGE_SCN_MEM_READ)) continue;
+            if ((s->Characteristics & IMAGE_SCN_MEM_EXECUTE) && size >= 44u) {
+                for (u32 n = 0; n <= size - 44u; ++n) {
+                    const u8 *p = image.base + at + n;
+                    if (!memcmp(p, "\x55\x8b\xec\xa1", 4) &&
+                        !memcmp(p + 8, "\x83\xec\x64\x80\xb8\xcc\x00\x00\x00\x00\x53\x8b\xd9\x74\x0d", 15) &&
+                        !memcmp(p + 23, "\x80\x7b\x44\x00\x74\x07\x33\xc0\xe9", 9) &&
+                        !memcmp(p + 36, "\x80\xbb\xf1\x24\x00\x00\x00\x75", 8)) {
+                        result.scroll_target = at + n; ++scroll_count;
+                    }
+                    if (!memcmp(p, "\xf3\x0f\x5c\x55\xf4\x8b\x06\x8b\xce\xf3\x0f\x11\x53\x90", 14)) {
+                        result.zoom_site = at + n; ++zoom_count;
+                    }
                 }
             }
         }
@@ -122,6 +159,19 @@ static BOOL resolve_camera_encoded(const GameLayout *game, u32 encoded_base, str
         }
     }
     if (slot_count != 1) return FALSE;
+    if (tools) {
+        const u32 rvas[] = {result.scroll_target, result.zoom_site, result.zoom_pitch, result.camera_rebuild, result.scroll_slot};
+        const u32 lengths[] = {44u, 14u, 17u, 14u, 4u};
+        struct kwf_patch_image mapped = {sizeof(mapped), image.size, KWF_PATCH_CURRENT, (uintptr_t)image.base};
+        for (unsigned i = 0; i < 5u; ++i) {
+            struct kwf_patch_section section = {0};
+            section.size = sizeof(section);
+            u32 required = KWF_SECTION_READ | (i < 4u ? KWF_SECTION_EXECUTE : 0u);
+            u32 forbidden = i < 4u ? 0u : KWF_SECTION_EXECUTE | KWF_SECTION_WRITE;
+            if (tools->section(context->owner, &mapped, rvas[i], lengths[i], required, forbidden, &section) != KWF_OK)
+                return FALSE;
+        }
+    }
     *out = result;
     return TRUE;
 }
@@ -129,12 +179,24 @@ static BOOL resolve_camera_encoded(const GameLayout *game, u32 encoded_base, str
 BOOL fps_draw_only_resolve_camera(const GameLayout *game, struct fps_draw_camera_layout *out)
 {
     if (!game || (uintptr_t)game->module > UINT32_MAX) return FALSE;
-    return resolve_camera_encoded(game, (u32)(uintptr_t)game->module, out);
+    return resolve_camera_encoded(game, (u32)(uintptr_t)game->module, NULL, out);
+}
+BOOL fps_draw_only_resolve_camera_for_plugin(const GameLayout *game, const struct kwf_context *context,
+                                             struct fps_draw_camera_layout *out)
+{
+    if (!game || !context || (uintptr_t)game->module > UINT32_MAX || context->game_image != (uintptr_t)game->module ||
+        context->game_image_size != game->pe_size_of_image) return FALSE;
+    return resolve_camera_encoded(game, (u32)(uintptr_t)game->module, context, out);
 }
 #ifdef KWFPS_LAYOUT_TESTING
+BOOL fps_draw_only_resolve_camera_encoded_for_plugin(const GameLayout *game, u32 encoded_base, const struct kwf_context *context,
+                                                     struct fps_draw_camera_layout *out)
+{
+    return resolve_camera_encoded(game, encoded_base, context, out);
+}
 BOOL fps_draw_only_resolve_camera_encoded(const GameLayout *game, u32 encoded_base, struct fps_draw_camera_layout *out)
 {
-    return resolve_camera_encoded(game, encoded_base, out);
+    return resolve_camera_encoded(game, encoded_base, NULL, out);
 }
 #endif
 

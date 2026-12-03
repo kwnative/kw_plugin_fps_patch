@@ -124,3 +124,10 @@ on Windows or explicitly through Wine; it installs no hooks and needs no game
 content. It checks ordinary timing without a consumer, snapshot isolation,
 creator/consumer thread fences, nested scopes and actual drain acknowledgement.
 It is not included in release bundles or a full renderer concurrency test.
+
+## Optional loader patch tools
+
+Draw-only hook installation and camera discovery use the loader's optional
+`kwf.patch-tools` v1 service when available. Older loader callbacks remain
+supported; a service conflict or failed transaction is never bypassed.
+See [patch service integration](docs/PATCH_SERVICE.md) for scope and offline tests.

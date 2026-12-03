@@ -663,7 +663,7 @@ uint32_t fps_draw_runtime_prepare(const struct kwf_context *context, const GameL
     if (runtime_test_native_delay && !fps_draw_only_resolve_matrix_entry(game, &runtime_layout, &native_matrix_entry))
         return KWF_UNSUPPORTED;
     if (runtime_test_tilt && !fps_draw_only_resolve_tilt(game, &tilt_call, &tilt_target)) return KWF_UNSUPPORTED;
-    if (runtime_test_camera && !fps_draw_only_resolve_camera(game, &camera)) return KWF_UNSUPPORTED;
+    if (runtime_test_camera && !fps_draw_only_resolve_camera_for_plugin(game, context, &camera)) return KWF_UNSUPPORTED;
     if (runtime_test_native_delay) {
         uint32_t reservation = fps_draw_native_reserve_matrix_entry(context, native_matrix_entry);
         if (reservation != KWF_OK) return reservation;

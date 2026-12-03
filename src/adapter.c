@@ -5,7 +5,7 @@
  * The original runtime keeps ownership of stock 30-Hz initialization timing.
  * Only explicit prepare/activate callbacks are visible to the framework. */
 #include <kwf/plugin.h>
-#include <kwf/patch_query.h>
+#include "runtime/patch_service.h"
 #if WITH_PACING_INTEGRATION
 #include <kwpacing/integration/pacing_policy.h>
 #endif
@@ -53,13 +53,18 @@ static uint32_t KWF_CALL fps_prepare(const struct kwf_context *context)
     wchar_t path[MAX_PATH];
     char diagnostic[192];
     uint32_t negotiated_pacing = 0;
-    const struct kwf_patch_query *patches;
+    const struct kwf_patch_tools *patch_tools;
     if (context->role != KWF_ROLE_RENDERED)
         return KWF_UNSUPPORTED;
     fps_context = context;
-    patches = context->host->service(context->owner, KWF_PATCH_QUERY_SERVICE, 1);
-    if (!patches || patches->size < offsetof(struct kwf_patch_query, find) + sizeof(patches->find) || patches->version != 1 || !patches->find)
-        return KWF_UNSUPPORTED;
+    uint32_t patch_service_status = fps_patch_tools_get(context, &patch_tools);
+    if (patch_service_status != KWF_OK) return patch_service_status;
+    if (!patch_tools) {
+        const struct kwf_patch_query *query = context->host->service(context->owner, KWF_PATCH_QUERY_SERVICE, 1);
+        if (!query || query->size < offsetof(struct kwf_patch_query, find) + sizeof(query->find) || query->version != 1 || !query->find)
+            return KWF_UNSUPPORTED;
+    }
+    context->host->log(context->owner, patch_tools ? "loader patch-tools v1 selected" : "legacy loader patch callbacks selected");
     startup_wait_owned_elsewhere = 0;
 #if WITH_PACING_INTEGRATION
     const struct kwpacing_policy *pacing = context->host->service(context->owner, KWPACING_POLICY_SERVICE, 1);
@@ -131,7 +136,7 @@ static uint32_t KWF_CALL fps_prepare(const struct kwf_context *context)
         return KWF_UNSUPPORTED;
     struct kwf_patch_info owner = {0};
     owner.size = sizeof(owner);
-    uint32_t owned = patches->find(context->owner, (uintptr_t)fps_runtime.game.module + startup_wait.instruction, 6, &owner);
+    uint32_t owned = fps_patch_find_owner(context, (uintptr_t)fps_runtime.game.module + startup_wait.instruction, 6, &owner);
     if (owned != KWF_OK && owned != KWF_UNSUPPORTED)
         return KWF_CONFLICT;
     if (negotiated_pacing && owned != KWF_OK)

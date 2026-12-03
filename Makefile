@@ -163,10 +163,12 @@ $(OUT_DIR)/tests/test_draw_native_bridge.exe: $(REPO_ROOT)/tests/test_draw_nativ
 	@mkdir -p "$(@D)"
 	$(WINDOWS_CC) $(CPPFLAGS) $(CFLAGS) -static "$(REPO_ROOT)/tests/test_draw_native_bridge.c" \
 	    "$(REPO_ROOT)/src/runtime/draw_render_core.c" "$(REPO_ROOT)/src/runtime/draw_camera_bridge.c" -lm -o "$@"
-$(OUT_DIR)/tests/test_draw_native_plan.exe: $(REPO_ROOT)/tests/test_draw_native_plan.c \
-    $(wildcard $(REPO_ROOT)/src/runtime/*.h) $(KWMOD_SDK_ROOT)/include/kwf/plugin.h
+$(OUT_DIR)/tests/test_draw_native_plan.exe: $(REPO_ROOT)/tests/test_draw_native_plan.c $(REPO_ROOT)/tests/patch_tools_fixture.h \
+    $(wildcard $(REPO_ROOT)/src/runtime/*.h) $(KWMOD_SDK_ROOT)/include/kwf/patch_tools.h \
+    $(KWMOD_SDK_ROOT)/src/core/core.c $(KWMOD_SDK_ROOT)/src/core/patch_tools.c
 	@mkdir -p "$(@D)"
-	$(WINDOWS_CC) $(CPPFLAGS) $(CFLAGS) -static "$<" -o "$@"
+	$(WINDOWS_CC) $(CPPFLAGS) $(CFLAGS) -static -I"$(KWMOD_SDK_ROOT)" "$<" \
+	    "$(KWMOD_SDK_ROOT)/src/core/core.c" "$(KWMOD_SDK_ROOT)/src/core/patch_tools.c" -o "$@"
 $(DRAW_LAYOUT_TEST): $(REPO_ROOT)/tests/test_draw_only_layout.c $(REPO_ROOT)/src/runtime/draw_only_layout.c \
     $(REPO_ROOT)/src/runtime/draw_only_layout.h $(KWMOD_TIMING_LIB)
 	@mkdir -p "$(@D)"
@@ -203,6 +205,7 @@ clean:
 	$(RM) "$(OUT_DIR)/tests/test_draw_native_scheduler"
 	$(RM) "$(OUT_DIR)/tests/test_draw_native_scheduler.exe"
 	$(RM) "$(OUT_DIR)/tests/test_draw_native_runtime.exe"
+	$(RM) "$(OUT_DIR)/tests/test_patch_service" "$(OUT_DIR)/tests/test_camera_patch_service.exe"
 -include $(ALL_OBJECTS:.o=.d)
 
 BUNDLE_FILES := $(BIN_DIR)/kw_fps_patch.dll=plugins/kw_fps_patch.dll \
@@ -211,3 +214,21 @@ BUNDLE_FILES := $(BIN_DIR)/kw_fps_patch.dll=plugins/kw_fps_patch.dll \
 include $(KWMOD_SDK_ROOT)/mk/bundle.mk
 
 include $(KWMOD_SDK_ROOT)/mk/integration.mk
+
+.PHONY: test-patch-service
+test-patch-service:
+	@mkdir -p "$(OUT_DIR)/tests"
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -I"$(KWMOD_SDK_ROOT)/include" -I"$(KWMOD_SDK_ROOT)" \
+	    "$(REPO_ROOT)/tests/test_patch_service.c" "$(KWMOD_SDK_ROOT)/src/core/core.c" "$(KWMOD_SDK_ROOT)/src/core/patch_tools.c" \
+	    -o "$(OUT_DIR)/tests/test_patch_service"
+	"$(OUT_DIR)/tests/test_patch_service"
+
+.PHONY: test-camera-patch-service-build
+test-camera-patch-service-build: $(OUT_DIR)/tests/test_camera_patch_service.exe
+$(OUT_DIR)/tests/test_camera_patch_service.exe: $(REPO_ROOT)/tests/test_camera_patch_service.c \
+    $(REPO_ROOT)/tests/patch_tools_fixture.h $(REPO_ROOT)/src/runtime/draw_only_layout.c \
+    $(wildcard $(REPO_ROOT)/src/runtime/*.h) $(KWMOD_SDK_ROOT)/src/core/core.c $(KWMOD_SDK_ROOT)/src/core/patch_tools.c $(KWMOD_TIMING_LIB)
+	@mkdir -p "$(@D)"
+	$(WINDOWS_CC) $(CPPFLAGS) $(CFLAGS) -DKWFPS_LAYOUT_TESTING -static -I"$(KWMOD_SDK_ROOT)" \
+	    "$(REPO_ROOT)/tests/test_camera_patch_service.c" "$(REPO_ROOT)/src/runtime/draw_only_layout.c" \
+	    "$(KWMOD_SDK_ROOT)/src/core/core.c" "$(KWMOD_SDK_ROOT)/src/core/patch_tools.c" $(KWMOD_TIMING_LIB) -lwinmm -o "$@"

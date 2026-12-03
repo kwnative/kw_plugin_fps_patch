@@ -38,9 +38,10 @@ static inline uint32_t fps_draw_native_reserve_matrix_entry(const struct kwf_con
             context->game_image_size - (slot - context->game_image) < 4u ||
             (slot < (uintptr_t)entry + 31u && (uintptr_t)entry < slot + 4u)) return KWF_CONFLICT;
     }
-    uint32_t result = context->host->reserve(context->owner, (uintptr_t)entry, 31u);
-    if (result != KWF_OK || !slot) return result;
-    return context->host->reserve(context->owner, slot, 4u);
+    const struct fps_draw_hook_edit guards[] = {
+        {(uintptr_t)entry, entry, entry, 31u}, {slot, (const void *)slot, (const void *)slot, 4u}
+    };
+    return fps_draw_hooks_reserve(context, guards, slot ? 2u : 1u);
 }
 
 static inline uint32_t fps_draw_native_plan_prepare(struct fps_draw_native_plan *plan, const struct kwf_context *context,
@@ -87,10 +88,8 @@ static inline uint32_t fps_draw_native_plan_prepare(struct fps_draw_native_plan 
         plan->before[4][0] != 0xa1 || memcmp(plan->before[5], "\x56\x57\x8b\xf1\x33\xff", 6) ||
         memcmp(plan->before[6], "\x39\x9e\x34\x01\x00\x00", 6) ||
         memcmp(plan->before[7], "\xff\x45\x40\x8b\x0d", 5)) return KWF_CONFLICT;
-    for (unsigned i = 0; i < FPS_DRAW_NATIVE_HOOKS; ++i) {
-        uint32_t result = context->host->reserve(context->owner, plan->edits[i].address, plan->edits[i].size);
-        if (result != KWF_OK) return result;
-    }
+    uint32_t reservation = fps_draw_hooks_reserve(context, plan->edits, FPS_DRAW_NATIVE_HOOKS);
+    if (reservation != KWF_OK) return reservation;
     plan->count = FPS_DRAW_NATIVE_HOOKS;
     return KWF_OK;
 }
@@ -110,7 +109,8 @@ static inline uint32_t fps_draw_native_plan_add_tilt(struct fps_draw_native_plan
     memcpy(plan->before[8], (const void *)address, 5u);
     if (plan->before[8][0] != 0xe8 || !fps_draw_hook_encode_branch(plan->after[8], 5u, address, destination, 1))
         return KWF_CONFLICT;
-    uint32_t result = context->host->reserve(context->owner, address, 5u);
+    const struct fps_draw_hook_edit edit = {address, plan->before[8], plan->after[8], 5u};
+    uint32_t result = fps_draw_hooks_reserve(context, &edit, 1u);
     if (result != KWF_OK) return result;
     plan->edits[8] = plan->edits[7];
     plan->edits[7] = (struct fps_draw_hook_edit){address, plan->before[8], plan->after[8], 5u};
@@ -149,10 +149,9 @@ static inline uint32_t fps_draw_native_plan_add_camera(struct fps_draw_native_pl
                "\x55\x8b\xec\x83\xec\x3c\x53\x8b\xd9\x6a\x01", 11u) ||
         !fps_draw_hook_encode_branch(plan->after[10], 14u, zoom, zoom_wrapper, 0)) return KWF_CONFLICT;
     memcpy(plan->after[9], &replacement, 4u);
-    uint32_t r = context->host->reserve(context->owner, slot, 4u);
-    if (r != KWF_OK) return r;
-    r = context->host->reserve(context->owner, zoom, 14u);
-    if (r != KWF_OK) return r;
+    struct fps_draw_hook_edit camera_edits[5] = {
+        {slot, plan->before[9], plan->after[9], 4u}, {zoom, plan->before[10], plan->after[10], 14u}
+    };
     /* These native functions are called directly by the bridge. Their entry
      * bytes must stay stable throughout activation and execution. */
     const u32 sites[] = {camera->scroll_target, camera->zoom_pitch, camera->camera_rebuild};
@@ -169,9 +168,10 @@ static inline uint32_t fps_draw_native_plan_add_camera(struct fps_draw_native_pl
             uintptr_t other = context->game_image + sites[j];
             if (address < other + sizes[j] && other < address + sizes[i]) return KWF_CONFLICT;
         }
-        r = context->host->reserve(context->owner, address, sizes[i]);
-        if (r != KWF_OK) return r;
+        camera_edits[2u + i] = (struct fps_draw_hook_edit){address, (const void *)address, (const void *)address, sizes[i]};
     }
+    uint32_t reservation = fps_draw_hooks_reserve(context, camera_edits, 5u);
+    if (reservation != KWF_OK) return reservation;
     plan->edits[10] = plan->edits[8];
     plan->edits[8] = (struct fps_draw_hook_edit){slot, plan->before[9], plan->after[9], 4u};
     plan->edits[9] = (struct fps_draw_hook_edit){zoom, plan->before[10], plan->after[10], 14u};
